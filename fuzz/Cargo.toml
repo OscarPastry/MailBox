@@ -1,0 +1,37 @@
+[package]
+name = "app-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not part of the main workspace: cargo-fuzz needs nightly.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+app-proto = { path = "../crates/app-proto" }
+app-crypto = { path = "../crates/app-crypto" }
+
+[[bin]]
+name = "wire_packet"
+path = "fuzz_targets/wire_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prekey_bundle"
+path = "fuzz_targets/prekey_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "local_keys"
+path = "fuzz_targets/local_keys.rs"
+test = false
+doc = false
+bench = false
