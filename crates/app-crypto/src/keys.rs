@@ -14,7 +14,10 @@ use crate::{CryptoError, random_bytes};
 
 pub(crate) const SPK_SIG_LABEL: &[u8] = b"E2E-X3DH-SignedPreKey-v1";
 const LOCAL_KEYS_VERSION: u8 = 1;
+// shortcut: past 10,000 stored one-time prekeys (100 full exports) the oldest are dropped, and a contact still holding one of those bundles fails its handshake; track prekeys per contact if users export that often.
 const MAX_STORED_OPKS: usize = 10_000;
+// shortcut: only the last 1000 handshake ephemerals are remembered, so an older no-OPK PreKey message replays again; SPK rotation (Phase 3) closes this.
+const MAX_SEEN_EPHEMERALS: usize = 1000;
 
 pub(crate) fn random_secret() -> Result<StaticSecret, CryptoError> {
     let mut b = Zeroizing::new([0u8; 32]);
@@ -78,7 +81,11 @@ pub struct LocalKeys {
     pub(crate) spk: StaticSecret,
     spk_sig: [u8; 64],
     opks: Vec<(u32, StaticSecret)>,
+    /// Id for the next one-time prekey, so ids are never reused across batches.
     next_opk_id: u32,
+    /// Ephemeral keys of accepted handshakes, oldest first, to reject replays
+    /// of PreKey messages that carry no one-time prekey.
+    seen_ephemerals: Vec<[u8; 32]>,
     address: String,
 }
 
@@ -101,19 +108,21 @@ impl LocalKeys {
         let mut seed = Zeroizing::new([0u8; 32]);
         random_bytes(seed.as_mut())?;
         let signing = SigningKey::from_bytes(&seed);
+        let dh = random_secret()?;
         let spk = random_secret()?;
-        let spk_sig = sign_prekey(&signing, &PublicKey::from(&spk));
+        let spk_sig = sign_prekey(&signing, &PublicKey::from(&dh), &PublicKey::from(&spk));
         let opks = (0..n_opks)
             .map(|id| Ok((id, random_secret()?)))
             .collect::<Result<_, CryptoError>>()?;
         Ok(Self {
             signing,
-            dh: random_secret()?,
+            dh,
             spk_id: 0,
             spk,
             spk_sig,
             opks,
             next_opk_id: n_opks,
+            seen_ephemerals: Vec::new(),
             address: address.to_owned(),
         })
     }
@@ -129,8 +138,38 @@ impl LocalKeys {
         &self.address
     }
 
-    /// The public bundle to hand to contacts.
-    pub fn bundle(&self) -> PreKeyBundle {
+    /// Create `n` fresh one-time prekeys and return a bundle carrying only
+    /// those. Give each contact its own bundle: two contacts holding the same
+    /// prekeys would collide, and the second handshake would be dropped.
+    /// Persist `LocalKeys` after.
+    pub fn new_bundle(&mut self, n: u32) -> Result<PreKeyBundle, CryptoError> {
+        if n as usize > app_proto::MAX_ONE_TIME_PREKEYS {
+            return Err(CodecError::TooLong {
+                len: n as usize,
+                max: app_proto::MAX_ONE_TIME_PREKEYS,
+            }
+            .into());
+        }
+        let first = self.opks.len();
+        for _ in 0..n {
+            let id = self.next_opk_id;
+            self.next_opk_id = id.checked_add(1).ok_or(CryptoError::CounterOverflow)?;
+            self.opks.push((id, random_secret()?));
+        }
+        let fresh = self.bundle_with(self.opks.get(first..).unwrap_or_default());
+        let excess = self.opks.len().saturating_sub(MAX_STORED_OPKS);
+        self.opks.drain(..excess);
+        Ok(fresh)
+    }
+
+    /// Bundle with every stored one-time prekey (up to 100). Tests only: real
+    /// exports go through [`LocalKeys::new_bundle`].
+    #[cfg(test)]
+    pub(crate) fn bundle(&self) -> PreKeyBundle {
+        self.bundle_with(&self.opks)
+    }
+
+    fn bundle_with(&self, opks: &[(u32, StaticSecret)]) -> PreKeyBundle {
         let id = self.public_identity();
         PreKeyBundle {
             identity_ed: id.ed,
@@ -138,8 +177,7 @@ impl LocalKeys {
             signed_prekey_id: self.spk_id,
             signed_prekey: PublicKey::from(&self.spk).to_bytes(),
             signed_prekey_sig: self.spk_sig,
-            one_time_prekeys: self
-                .opks
+            one_time_prekeys: opks
                 .iter()
                 .take(app_proto::MAX_ONE_TIME_PREKEYS)
                 .map(|(id, k)| OneTimePreKey {
@@ -160,10 +198,34 @@ impl LocalKeys {
         self.opks.retain(|(i, _)| *i != id);
     }
 
+    pub(crate) fn ephemeral_seen(&self, ek: &[u8; 32]) -> bool {
+        self.seen_ephemerals.contains(ek)
+    }
+
+    /// Record an accepted handshake. Callers must persist `LocalKeys` after.
+    pub(crate) fn remember_ephemeral(&mut self, ek: [u8; 32]) {
+        if self.seen_ephemerals.len() >= MAX_SEEN_EPHEMERALS {
+            self.seen_ephemerals.remove(0);
+        }
+        self.seen_ephemerals.push(ek);
+    }
+
     /// Serialize for local storage. The buffer is zeroed when dropped.
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         // Exact capacity so the Vec never reallocates and leaves stray copies.
-        let cap = 1 + 32 + 32 + 4 + 32 + 64 + 4 + self.opks.len() * 36 + 4 + 4 + self.address.len();
+        let cap = 1
+            + 32
+            + 32
+            + 4
+            + 32
+            + 64
+            + 4
+            + self.opks.len() * 36
+            + 4
+            + 4
+            + self.seen_ephemerals.len() * 32
+            + 4
+            + self.address.len();
         let mut w = Writer::with_capacity(cap);
         w.u8(LOCAL_KEYS_VERSION);
         w.raw(self.signing.as_bytes());
@@ -178,6 +240,10 @@ impl LocalKeys {
             w.raw(k.as_bytes());
         }
         w.u32(self.next_opk_id);
+        w.u32(u32::try_from(self.seen_ephemerals.len()).unwrap_or(u32::MAX));
+        for ek in &self.seen_ephemerals {
+            w.raw(ek);
+        }
         w.u32(u32::try_from(self.address.len()).unwrap_or(u32::MAX));
         w.raw(self.address.as_bytes());
         Zeroizing::new(w.into_bytes())
@@ -207,6 +273,17 @@ impl LocalKeys {
             .map(|_| Ok((r.u32()?, StaticSecret::from(r.array::<32>()?))))
             .collect::<Result<_, CodecError>>()?;
         let next_opk_id = r.u32()?;
+        let n = usize::try_from(r.u32()?).unwrap_or(usize::MAX);
+        if n > MAX_SEEN_EPHEMERALS {
+            return Err(CodecError::TooLong {
+                len: n,
+                max: MAX_SEEN_EPHEMERALS,
+            }
+            .into());
+        }
+        let seen_ephemerals = (0..n)
+            .map(|_| r.array())
+            .collect::<Result<_, CodecError>>()?;
         let address = r.var_str(MAX_ADDRESS_LEN)?.to_owned();
         r.finish()?;
         Ok(Self {
@@ -217,18 +294,22 @@ impl LocalKeys {
             spk_sig,
             opks,
             next_opk_id,
+            seen_ephemerals,
             address,
         })
     }
 }
 
-fn sign_prekey(signing: &SigningKey, spk: &PublicKey) -> [u8; 64] {
+/// Signs `label || identity_x || spk`, which also binds our X25519 identity
+/// key to the Ed25519 one.
+fn sign_prekey(signing: &SigningKey, identity_x: &PublicKey, spk: &PublicKey) -> [u8; 64] {
     signing
-        .sign(&[SPK_SIG_LABEL, spk.as_bytes()].concat())
+        .sign(&[SPK_SIG_LABEL, identity_x.as_bytes(), spk.as_bytes()].concat())
         .to_bytes()
 }
 
-/// Check a contact's bundle: valid identity key and a valid prekey signature.
+/// Check a contact's bundle: valid identity key and a valid signature over
+/// its X25519 identity key and signed prekey.
 pub fn verify_bundle(b: &PreKeyBundle) -> Result<PublicIdentity, CryptoError> {
     let id = PublicIdentity {
         ed: b.identity_ed,
@@ -236,7 +317,7 @@ pub fn verify_bundle(b: &PreKeyBundle) -> Result<PublicIdentity, CryptoError> {
     };
     id.verifying_key()?
         .verify_strict(
-            &[SPK_SIG_LABEL, &b.signed_prekey[..]].concat(),
+            &[SPK_SIG_LABEL, &b.identity_x[..], &b.signed_prekey[..]].concat(),
             &Signature::from_bytes(&b.signed_prekey_sig),
         )
         .map_err(|_| CryptoError::BadSignature)?;
@@ -262,6 +343,15 @@ mod tests {
         let mut b = k.bundle();
         assert_eq!(verify_bundle(&b).unwrap(), k.public_identity());
         b.signed_prekey[0] ^= 1;
+        assert_eq!(verify_bundle(&b), Err(CryptoError::BadSignature));
+    }
+
+    #[test]
+    fn swapped_x25519_identity_fails_signature() {
+        let a = LocalKeys::generate("a", 1).unwrap();
+        let m = LocalKeys::generate("m", 1).unwrap();
+        let mut b = a.bundle();
+        b.identity_x = m.public_identity().x; // keep Alice's Ed25519 key, swap only X25519
         assert_eq!(verify_bundle(&b), Err(CryptoError::BadSignature));
     }
 

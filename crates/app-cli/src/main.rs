@@ -29,16 +29,19 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create a new identity and prekeys.
+    /// Create a new identity, and a first bundle file.
     Init {
         /// host:port to listen on. Put into the bundle for contacts.
         #[arg(long, default_value = "127.0.0.1:7001")]
         listen: String,
-        #[arg(long, default_value_t = 100)]
+    },
+    /// Show identity keys and write a fresh bundle file. Run once per contact:
+    /// each bundle carries its own one-time prekeys.
+    ShowId {
+        /// One-time prekeys in the new bundle.
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(0..=100))]
         prekeys: u32,
     },
-    /// Show identity keys and (re)write the shareable bundle file.
-    ShowId,
     /// Import a contact's bundle file.
     AddContact {
         bundle_file: PathBuf,
@@ -57,8 +60,8 @@ async fn main() -> Result<()> {
         None => default_home()?,
     };
     match cli.cmd {
-        Cmd::Init { listen, prekeys } => init(&home, &listen, prekeys),
-        Cmd::ShowId => show_id(&home),
+        Cmd::Init { listen } => init(&home, &listen),
+        Cmd::ShowId { prekeys } => show_id(&home, prekeys),
         Cmd::AddContact { bundle_file, name } => add_contact(&home, &bundle_file, &name),
         Cmd::Chat { contact } => chat(&home, &contact).await,
     }
@@ -126,7 +129,7 @@ fn identity_of(b: &PreKeyBundle) -> PublicIdentity {
     }
 }
 
-fn init(home: &Path, listen: &str, prekeys: u32) -> Result<()> {
+fn init(home: &Path, listen: &str) -> Result<()> {
     if home.join(KEYS_FILE).exists() {
         bail!("identity already exists in {}", home.display());
     }
@@ -136,22 +139,24 @@ fn init(home: &Path, listen: &str, prekeys: u32) -> Result<()> {
     fs::create_dir_all(home.join(CONTACTS_DIR))?;
     #[cfg(unix)]
     fs::set_permissions(home, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    let keys = LocalKeys::generate(listen, prekeys)?;
+    let keys = LocalKeys::generate(listen, 0)?;
     save_keys(home, &keys)?;
     println!("Created identity in {}", home.display());
-    show_id(home)
+    show_id(home, 100)
 }
 
-fn show_id(home: &Path) -> Result<()> {
-    let keys = load_keys(home)?;
+fn show_id(home: &Path, prekeys: u32) -> Result<()> {
+    let mut keys = load_keys(home)?;
     let id = keys.public_identity();
+    let bundle = keys.new_bundle(prekeys)?;
+    save_keys(home, &keys)?; // before exporting, so no prekey leaves without its private half saved
     let bundle_path = home.join(BUNDLE_FILE);
-    fs::write(&bundle_path, keys.bundle().encode()?)?;
+    fs::write(&bundle_path, bundle.encode()?)?;
     println!("Signing key (Ed25519): {}", hex(&id.ed));
     println!("DH key (X25519):       {}", hex(&id.x));
     println!("Address:               {}", keys.address());
     println!("Bundle file:           {}", bundle_path.display());
-    println!("Give the bundle file to your contact out of band.");
+    println!("Give the bundle file to ONE contact out of band; run show-id again for the next.");
     Ok(())
 }
 
@@ -160,7 +165,7 @@ fn add_contact(home: &Path, file: &Path, name: &str) -> Result<()> {
     let bundle = PreKeyBundle::decode(&fs::read(file)?).context("not a valid bundle file")?;
     app_crypto::verify_bundle(&bundle).context("bundle signature check failed")?;
     let path = contact_path(home, name)?;
-    fs::write(&path, bundle.encode()?)?;
+    write_private(&path, &bundle.encode()?)?;
     println!("Added {name} at {}", bundle.address);
     print_safety_number(&keys.public_identity(), &identity_of(&bundle));
     Ok(())
@@ -212,7 +217,7 @@ async fn chat(home: &Path, name: &str) -> Result<()> {
         let mut s = Session::initiate(&keys, &bundle)?;
         if let Some(id) = s.used_one_time_prekey() {
             bundle.one_time_prekeys.retain(|k| k.id != id);
-            fs::write(&contact_file, bundle.encode()?)?;
+            write_private(&contact_file, &bundle.encode()?)?;
         }
         let hello = s.encrypt(b"")?.encode()?;
         let mut waiting = false;

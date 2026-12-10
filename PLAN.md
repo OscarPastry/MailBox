@@ -40,7 +40,8 @@ Crates are only created in the phase that needs them.
 - Sessions are in memory per `chat` run; each run does a fresh X3DH → Phase 3 persists sessions.
 - If the responder restarts mid-chat, the initiator must restart too (no session resync yet).
 - Signed prekey is not rotated yet (weekly rotation needs timestamps + grace period) → Phase 3 with the store.
-- One-time prekeys are not replenished; when a contact's copy runs out, X3DH runs without DH4 (allowed by the spec).
+- Replayed handshakes are rejected via a persisted list of the last 1000 handshake ephemeral keys; older ones are only stopped once SPK rotation lands (Phase 3).
+- Each `show-id` run creates and exports a fresh batch of one-time prekeys, so every contact gets its own (run it once per contact). When a contact's copy runs out, X3DH runs without DH4 (allowed by the spec). Over 10,000 stored prekeys the oldest are dropped.
 - Initiator is the side with the smaller X25519 identity key, which sends an empty handshake message.
 - `clippy::arithmetic_side_effects` is not enabled yet; counters use `checked_add`. Full overflow audit in Phase 5.
 

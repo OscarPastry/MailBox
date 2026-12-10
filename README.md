@@ -27,11 +27,13 @@ cargo +nightly fuzz run wire_packet      # also: prekey_bundle, local_keys
 
 ```sh
 APP=target/debug/app
-$APP --home /tmp/alice init --listen 127.0.0.1:7101
+$APP --home /tmp/alice init --listen 127.0.0.1:7101   # also writes a first bundle.bin
 $APP --home /tmp/bob   init --listen 127.0.0.1:7102
 $APP --home /tmp/alice add-contact /tmp/bob/bundle.bin   --name bob
 $APP --home /tmp/bob   add-contact /tmp/alice/bundle.bin --name alice
 # Both print the same 60-digit safety number. Compare it out of band.
+# Each bundle.bin is for ONE contact. For the next contact, run `show-id`
+# again: it writes a new bundle with fresh one-time prekeys.
 
 # Two terminals:
 $APP --home /tmp/alice chat bob

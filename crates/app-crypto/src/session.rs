@@ -52,12 +52,16 @@ impl Session {
 
     /// Accept a session from a PreKey message sent by `expected`. Fails closed:
     /// the one-time prekey is deleted from `local` only after the first
-    /// message decrypts. Persist `local` afterwards.
+    /// message decrypts. Replayed handshakes are rejected, with or without a
+    /// one-time prekey. Persist `local` afterwards.
     pub fn respond(
         local: &mut LocalKeys,
         msg: &PreKeyMessage,
         expected: &PublicIdentity,
     ) -> Result<(Self, Vec<u8>), CryptoError> {
+        if local.ephemeral_seen(&msg.ephemeral) {
+            return Err(CryptoError::Replay);
+        }
         let (sk, remote) = x3dh::respond(local, msg)?;
         if remote != *expected {
             return Err(CryptoError::IdentityMismatch);
@@ -68,6 +72,7 @@ impl Session {
         if let Some(id) = msg.one_time_prekey_id {
             local.remove_one_time_prekey(id);
         }
+        local.remember_ephemeral(msg.ephemeral);
         Ok((
             Self {
                 ratchet,
@@ -175,8 +180,61 @@ mod tests {
         Session::respond(&mut bob, &p, &alice.public_identity()).unwrap();
         assert_eq!(
             Session::respond(&mut bob, &p, &alice.public_identity()).unwrap_err(),
-            CryptoError::UnknownPreKey
+            CryptoError::Replay
         );
+    }
+
+    #[test]
+    fn prekey_message_replay_without_opk_is_rejected() {
+        let alice = LocalKeys::generate("a", 0).unwrap();
+        let mut bob = LocalKeys::generate("b", 0).unwrap();
+        let p = prekey(
+            Session::initiate(&alice, &bob.bundle())
+                .unwrap()
+                .encrypt(b"old")
+                .unwrap(),
+        );
+        assert_eq!(p.one_time_prekey_id, None);
+        Session::respond(&mut bob, &p, &alice.public_identity()).unwrap();
+        // Survives a restart: the seen list is persisted with the keys.
+        let mut bob = LocalKeys::from_bytes(&bob.to_bytes()).unwrap();
+        assert_eq!(
+            Session::respond(&mut bob, &p, &alice.public_identity()).unwrap_err(),
+            CryptoError::Replay
+        );
+    }
+
+    #[test]
+    fn each_contact_gets_its_own_prekeys() {
+        let alice = LocalKeys::generate("a", 0).unwrap();
+        let carol = LocalKeys::generate("c", 0).unwrap();
+        let mut bob = LocalKeys::generate("b", 0).unwrap();
+        let for_alice = bob.new_bundle(3).unwrap();
+        let for_carol = bob.new_bundle(3).unwrap();
+        let ids = |b: &PreKeyBundle| b.one_time_prekeys.iter().map(|k| k.id).collect::<Vec<_>>();
+        assert_eq!(
+            (ids(&for_alice), ids(&for_carol)),
+            (vec![0, 1, 2], vec![3, 4, 5])
+        );
+        // Both use the first key of their own bundle; neither collides.
+        let pa = prekey(
+            Session::initiate(&alice, &for_alice)
+                .unwrap()
+                .encrypt(b"a")
+                .unwrap(),
+        );
+        let pc = prekey(
+            Session::initiate(&carol, &for_carol)
+                .unwrap()
+                .encrypt(b"c")
+                .unwrap(),
+        );
+        Session::respond(&mut bob, &pa, &alice.public_identity()).unwrap();
+        Session::respond(&mut bob, &pc, &carol.public_identity()).unwrap();
+        // The counter survives a save/load, so ids are not reused.
+        let mut bob = LocalKeys::from_bytes(&bob.to_bytes()).unwrap();
+        assert_eq!(ids(&bob.new_bundle(1).unwrap()), vec![6]);
+        assert!(bob.new_bundle(101).is_err());
     }
 
     #[test]
