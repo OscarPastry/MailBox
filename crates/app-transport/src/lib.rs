@@ -25,6 +25,8 @@ pub enum TransportError {
     TooLarge(usize),
     #[error("address not supported by this transport")]
     UnsupportedAddress,
+    #[error("no transport available")]
+    Unavailable,
 }
 
 /// `async_trait` boxes the returned futures so the trait stays object-safe:
@@ -77,7 +79,11 @@ impl TransportManager {
     }
 
     pub async fn send(&self, packet: &[u8]) -> Result<(), TransportError> {
-        let mut error = TransportError::UnsupportedAddress;
+        let mut error = if self.routes.is_empty() {
+            TransportError::UnsupportedAddress
+        } else {
+            TransportError::Unavailable
+        };
         for (_, transport, peer) in &self.routes {
             if !transport.available() {
                 continue;
@@ -118,17 +124,21 @@ impl TransportManager {
 #[cfg(test)]
 mod manager_tests {
     use super::*;
-    struct Stub(&'static str, mpsc::UnboundedSender<&'static str>);
+    struct Stub(
+        &'static str,
+        mpsc::UnboundedSender<&'static str>,
+        std::sync::Mutex<Option<mpsc::Receiver<Vec<u8>>>>,
+    );
     #[async_trait::async_trait]
     impl Transport for Stub {
         fn name(&self) -> &'static str {
             self.0
         }
         fn available(&self) -> bool {
-            true
+            self.0 != "stopped"
         }
         fn subscribe(&self) -> Option<mpsc::Receiver<Vec<u8>>> {
-            None
+            self.2.lock().unwrap().take()
         }
         async fn send(&self, _: &PeerAddress, packet: &[u8]) -> Result<(), TransportError> {
             assert_eq!(packet, b"sealed");
@@ -152,7 +162,7 @@ mod manager_tests {
             manager
                 .register(
                     priority,
-                    Box::new(Stub(name, tx.clone())),
+                    Box::new(Stub(name, tx.clone(), Default::default())),
                     PeerAddress::Onion("peer".into()),
                 )
                 .unwrap();
@@ -161,7 +171,7 @@ mod manager_tests {
             manager
                 .register(
                     Priority::DevTcp,
-                    Box::new(Stub("tcp", tx)),
+                    Box::new(Stub("tcp", tx, Default::default())),
                     PeerAddress::Tcp("127.0.0.1:7001".parse().unwrap())
                 )
                 .is_err()
@@ -170,5 +180,56 @@ mod manager_tests {
         assert_eq!(rx.try_recv().unwrap(), "tor");
         assert_eq!(rx.try_recv().unwrap(), "mesh");
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn unavailable_routes_are_distinct_from_missing_routes() {
+        let mut manager = TransportManager::default();
+        assert!(matches!(
+            manager.send(b"sealed").await,
+            Err(TransportError::UnsupportedAddress)
+        ));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        manager
+            .register(
+                Priority::Tor,
+                Box::new(Stub("stopped", tx, Default::default())),
+                PeerAddress::Onion("peer".into()),
+            )
+            .unwrap();
+        assert!(matches!(
+            manager.send(b"sealed").await,
+            Err(TransportError::Unavailable)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn forwards_both_routes_until_the_last_closes() {
+        let mut manager = TransportManager::default();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tor, tor_rx) = mpsc::channel(1);
+        let (mesh, mesh_rx) = mpsc::channel(1);
+        for (priority, input) in [(Priority::Tor, tor_rx), (Priority::Mesh, mesh_rx)] {
+            manager
+                .register(
+                    priority,
+                    Box::new(Stub("route", tx.clone(), Some(input).into())),
+                    PeerAddress::Onion("peer".into()),
+                )
+                .unwrap();
+        }
+        let mut incoming = manager.subscribe().unwrap();
+        assert!(manager.subscribe().is_none());
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            tor.send(vec![1]).await.unwrap();
+            drop(tor);
+            assert_eq!(incoming.recv().await, Some(vec![1]));
+            mesh.send(vec![2]).await.unwrap();
+            drop(mesh);
+            assert_eq!(incoming.recv().await, Some(vec![2]));
+            assert_eq!(incoming.recv().await, None);
+        })
+        .await
+        .unwrap();
     }
 }

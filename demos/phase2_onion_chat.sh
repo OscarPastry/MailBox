@@ -13,6 +13,11 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
+mkdir -m 755 invalid
+for addr in 192.0.2.1:7001 127.0.0.1:0; do
+    if "$app" --home invalid init --listen "$addr"; then exit 1; fi
+    [[ ! -e invalid/contacts && -n $(find invalid -prune -perm 0755) ]]
+done
 for profile in alice bob; do
     "$app" --home "$profile" init > "$profile.init"
     "$app" --home "$profile" show-id > "$profile.show"

@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use app_crypto::{LocalKeys, PublicIdentity, Session, safety_number};
 use app_proto::{APP_DIR_NAME, APP_NAME, PreKeyBundle, WirePacket};
-use app_transport::{PeerAddress, Priority, TcpTransport, TransportManager};
+use app_transport::{PeerAddress, Priority, TcpTransport, TransportError, TransportManager};
 use clap::{Parser, Subcommand};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use zeroize::Zeroizing;
@@ -133,12 +133,14 @@ fn init(home: &Path, listen: Option<std::net::SocketAddr>) -> Result<()> {
     if home.join(KEYS_FILE).exists() {
         bail!("identity already exists in {}", home.display());
     }
+    if listen.is_some_and(|addr| !addr.ip().is_loopback() || addr.port() == 0) {
+        bail!("development TCP requires a loopback IP and nonzero port");
+    }
     fs::create_dir_all(home.join(CONTACTS_DIR))?;
     #[cfg(unix)]
     fs::set_permissions(home, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     let address = match listen {
-        Some(addr) if addr.ip().is_loopback() && addr.port() != 0 => addr.to_string(),
-        Some(_) => bail!("development TCP requires a loopback IP and nonzero port"),
+        Some(addr) => addr.to_string(),
         None => app_tor::init_address(home)?,
     };
     let keys = LocalKeys::generate(&address, 0)?;
@@ -214,6 +216,28 @@ fn show(name: &str, pt: &[u8]) {
     }
 }
 
+async fn send_hello(
+    transport: &TransportManager,
+    incoming: &tokio::sync::mpsc::Receiver<Vec<u8>>,
+    hello: &[u8],
+    name: &str,
+) -> Result<()> {
+    let mut waiting = false;
+    while !incoming.is_closed() {
+        let e = match transport.send(hello).await {
+            Ok(()) => return Ok(()),
+            Err(TransportError::Io(e)) => e,
+            Err(e) => return Err(e.into()),
+        };
+        if !waiting {
+            println!("waiting for {name} to come online ({e})...");
+            waiting = true;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    bail!("transport stopped")
+}
+
 async fn chat(home: &Path, name: &str) -> Result<()> {
     let mut keys = load_keys(home)?;
     let contact_file = contact_path(home, name)?;
@@ -253,14 +277,7 @@ async fn chat(home: &Path, name: &str) -> Result<()> {
             write_private(&contact_file, &bundle.encode()?)?;
         }
         let hello = s.encrypt(b"")?.encode()?;
-        let mut waiting = false;
-        while let Err(e) = transport.send(&hello).await {
-            if !waiting {
-                println!("waiting for {name} to come online ({e})...");
-                waiting = true;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+        send_hello(&transport, &incoming, &hello, name).await?;
         session = Some(s);
     } else {
         println!("waiting for {name} to start the session...");
@@ -310,4 +327,25 @@ async fn chat(home: &Path, name: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn handshake_stops_on_permanent_error_or_closed_listener() {
+    let (tx, incoming) = tokio::sync::mpsc::channel(1);
+    let manager = TransportManager::default();
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        send_hello(&manager, &incoming, b"hello", "peer"),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        result.unwrap_err().downcast_ref::<TransportError>(),
+        Some(TransportError::UnsupportedAddress)
+    ));
+    drop(tx);
+    let error = send_hello(&manager, &incoming, b"hello", "peer")
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "transport stopped");
 }
