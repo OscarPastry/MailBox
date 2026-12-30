@@ -1,0 +1,97 @@
+{
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/.claude/settings.json": {
+    "mtime": 1796927327.6407287,
+    "ast_hash": "0b06d7de13e4ee9dbe717cd53d09b99d",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/crates/app-proto/src/lib.rs": {
+    "mtime": 1796927685.0306816,
+    "ast_hash": "26150ee3a2f913ccc6628e0988e5aaed",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/crates/app-proto/src/codec.rs": {
+    "mtime": 1796927976.4196756,
+    "ast_hash": "4c3614f4c4a23223002b0355bcdae924",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/crates/app-proto/src/packets.rs": {
+    "mtime": 1796927976.4226756,
+    "ast_hash": "f0c824724cd0ee508fbc577bf753c2b4",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/crates/app-crypto/src/x3dh.rs": {
+    "mtime": 1796927976.4176755,
+    "ast_hash": "bd0c9b100b25916dd4b091956978f621",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/crates/app-crypto/src/session.rs": {
+    "mtime": 1796929015.7143683,
+    "ast_hash": "f65ba1a6dd888e7159b2298dba8e45c5",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/crates/app-crypto/src/ratchet.rs": {
+    "mtime": 1796927976.4146752,
+    "ast_hash": "88348d634ef7fef69f2ac30a798b35f0",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/crates/app-crypto/src/lib.rs": {
+    "mtime": 1796928095.9373453,
+    "ast_hash": "ee1f2db30f45948c7c2c13f018f6a359",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/crates/app-crypto/src/keys.rs": {
+    "mtime": 1796929028.93739,
+    "ast_hash": "95813ba9f5baa7cf5bdd541d9dfe3117",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/crates/app-transport/src/lib.rs": {
+    "mtime": 1796928027.670435,
+    "ast_hash": "0955ee6624b7fb9f27edb51c42cca235",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/crates/app-transport/src/tcp.rs": {
+    "mtime": 1796928781.9497771,
+    "ast_hash": "53bcb02effd1c3039479f5b8096cc23c",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/crates/app-cli/src/main.rs": {
+    "mtime": 1796929015.6383674,
+    "ast_hash": "4eee3e0fc16477dc2c916622af80a5d2",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/demos/phase1_tcp_chat.sh": {
+    "mtime": 1796928144.9917924,
+    "ast_hash": "26facc3c7d90c69de9a4e6f68c1162b4",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/fuzz/fuzz_targets/wire_packet.rs": {
+    "mtime": 1796928166.7823565,
+    "ast_hash": "24b541cdb9eda6659317694a0bc26c1e",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/fuzz/fuzz_targets/prekey_bundle.rs": {
+    "mtime": 1796928166.7833443,
+    "ast_hash": "21048902718fda9a58799fe7407d3afe",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/fuzz/fuzz_targets/local_keys.rs": {
+    "mtime": 1796928166.7853718,
+    "ast_hash": "abecfce106c39749eb2bbf20fb71b84a",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/README.md": {
+    "mtime": 1796929028.937784,
+    "ast_hash": "345695b2c42dba130da150a31a7d8f5a",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/PLAN.md": {
+    "mtime": 1796929028.9379394,
+    "ast_hash": "e6cfe090644f99eafc8c30a2404e86d2",
+    "semantic_hash": ""
+  },
+  "/home/oscarpastry/Documents/Coding Project/e2e_cryptograph/.github/workflows/ci.yml": {
+    "mtime": 1796928187.136405,
+    "ast_hash": "b023e73f80229461476de1b72e33a9a8",
+    "semantic_hash": ""
+  }
+}
