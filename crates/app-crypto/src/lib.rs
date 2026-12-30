@@ -10,6 +10,13 @@ mod secret;
 mod session;
 mod x3dh;
 
+// LocalKeys holds the user’s private identity material and prekeys.
+// PublicIdentity contains the two public identity keys.
+// verify_bundle checks the signed key material in a contact bundle.
+// safety_number produces a fingerprint two people can compare.
+// Session manages the evolving state of one conversation.
+// CryptoError describes failures callers can handle.
+
 pub use keys::{LocalKeys, PublicIdentity, safety_number, verify_bundle};
 pub use session::Session;
 
