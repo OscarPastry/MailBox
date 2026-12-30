@@ -46,13 +46,14 @@ Crates are only created in the phase that needs them.
 - `clippy::arithmetic_side_effects` is not enabled yet; counters use `checked_add`. Full overflow audit in Phase 5.
 
 ## Phase 2: Tor transport with Arti
-- [ ] Embedded Arti `TorClient`, per-user state/cache dir (pin exact Arti versions, check docs.rs for that version)
-- [ ] Own v3 onion service via `tor-hsservice`, key in Arti keystore
-- [ ] Outbound via Arti with per-contact isolation tokens
-- [ ] Bundle `address` field carries the onion address
-- [ ] Fallback if Arti onion services are not usable: C tor over SOCKS5 behind the same trait (ask first)
-- [ ] Transport manager (order: Tor P2P, mesh, mailbox)
-- Done when: two machines chat with no IP exchanged; LAN capture shows only Tor
+- [x] Embedded Arti `TorClient`, per-user state/cache dir (Arti 0.49.0 pinned, API checked against crate source)
+- [x] Own v3 onion service via `tor-hsservice`, key in Arti keystore
+- [x] Outbound via Arti with per-contact isolation tokens
+- [x] Bundle `address` field carries the onion address
+- Arti works directly. No C Tor fallback needed.
+- [x] Transport manager (order: Tor P2P, mesh, mailbox). Mesh and mailbox implementations remain in later phases.
+- [x] Two disposable profiles exchange messages over live Tor on one machine
+- [ ] Final acceptance: two machines chat with no IP exchanged; LAN capture shows only Tor
 
 ## Phase 3: Onion mailbox and metadata protection
 - [ ] `app-mailbox` onion service with client authorization

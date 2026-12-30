@@ -14,6 +14,7 @@ anyhow = "1"
 app-crypto = { version = "0.1.0", path = "../app-crypto" }
 app-proto = { version = "0.1.0", path = "../app-proto" }
 app-transport = { version = "0.1.0", path = "../app-transport" }
+app-tor = { version = "0.1.0", path = "../app-tor" }
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time"] }
 zeroize = "1"

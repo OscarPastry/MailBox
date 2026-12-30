@@ -1,14 +1,18 @@
 # app: end-to-end encrypted messenger (working name)
 
 University project for Cryptography and Network Security. X3DH + Double
-Ratchet in Rust; Tor, onion mailbox and local mesh transports are coming in
-later phases (see `PLAN.md`).
+Ratchet in Rust with embedded Arti for Tor onion services. Offline mailboxes
+and local mesh delivery are planned in [PLAN.md](PLAN.md).
 
-**Phase 1 status:** crypto core works, with a localhost TCP transport for
-development only. TCP exposes IP addresses. Do not use it for real
-conversations.
+**Phase 2** uses Tor by default for new profiles. Existing loopback TCP
+profiles remain in development mode. Create a separate home for Tor and
+exchange new bundles. Private identity keys are still stored unencrypted
+on disk and sessions last one chat run. Use test identities.
 
 ## Build and test
+
+Use Rust 1.92 or newer for Arti 0.49. On Linux the native TLS backend
+also needs OpenSSL development headers and pkg-config.
 
 ```sh
 cargo build
@@ -23,7 +27,61 @@ Fuzzing (nightly + `cargo install cargo-fuzz`):
 cargo +nightly fuzz run wire_packet      # also: prekey_bundle, local_keys
 ```
 
-## Try it: two users on one machine
+## Phase 2 onion chat
+
+Run the [demo](demos/phase2_onion_chat.sh) with disposable profiles.
+
+```sh
+demos/phase2_onion_chat.sh --offline   # generate and exchange bundles locally
+demos/phase2_onion_chat.sh             # also check delivery both ways over public Tor
+```
+
+The live demo publishes two temporary onion services and waits up to ten
+minutes per check. The mixed-profile rejection messages are expected.
+It removes its temporary profiles on exit.
+
+### Try two machines
+
+On each machine, build the app and run the following with a fresh home.
+
+```sh
+APP=target/debug/app
+PROFILE="$HOME/.local/share/app-tor-test"
+"$APP" --home "$PROFILE" init
+```
+
+Exchange only the generated `bundle.bin` files over an authenticated channel.
+Save the other person's file as `peer.bin` outside your profile. The bundle
+signature does not cover the address, so verify the onion address as well
+as the safety number with your contact. For another contact use `show-id`
+to export a fresh bundle.
+
+```sh
+"$APP" --home "$PROFILE" add-contact peer.bin --name peer
+"$APP" --home "$PROFILE" chat peer
+```
+
+Both users must be online. Allow time for Tor bootstrap and publication.
+Once one side reports an established session, send a line from each side
+and check delivery. Ctrl-D exits an active chat.
+
+Each profile stores Arti state and its service keystore in `arti/state`
+and cache in `arti/cache`. Keep the profile private and intact. The client
+checks the stored onion identity before bootstrap. The service accepts
+length-prefixed sealed packets on virtual port 7001. Each chat uses an
+isolated Arti client bound to one contact. Tor profiles reject IP destinations
+and cannot fall back to development TCP.
+
+### Two-machine acceptance check
+
+Capture each test machine's LAN interface during chat with Wireshark.
+Keep the bundle exchange outside the capture window. Check that both
+messages arrive, bundles contain onion addresses, and the app connects to
+Tor relays without direct peer connections or DNS queries for onion names.
+Compare captured endpoints with the chat process's sockets to separate
+unrelated host traffic. A single-machine demo cannot verify this condition.
+
+## Phase 1 development TCP on one machine
 
 ```sh
 APP=target/debug/app
@@ -43,7 +101,7 @@ $APP --home /tmp/bob   chat alice
 Type a line and press Enter to send. Ctrl-D quits. Without `--home`, data goes to
 `$XDG_DATA_HOME/app` (or `~/.local/share/app`).
 
-## Check the wire
+## Check the development TCP wire
 
 ```sh
 demos/phase1_tcp_chat.sh     # needs tshark with capture rights on lo

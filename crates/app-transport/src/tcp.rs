@@ -87,7 +87,9 @@ impl Transport for TcpTransport {
     }
 
     async fn send(&self, to: &PeerAddress, sealed_packet: &[u8]) -> Result<(), TransportError> {
-        let PeerAddress::Tcp(addr) = to;
+        let PeerAddress::Tcp(addr) = to else {
+            return Err(TransportError::UnsupportedAddress);
+        };
         let len = u32::try_from(sealed_packet.len())
             .ok()
             .filter(|l| *l as usize <= MAX_PACKET_LEN)

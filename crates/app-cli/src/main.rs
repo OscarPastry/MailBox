@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use app_crypto::{LocalKeys, PublicIdentity, Session, safety_number};
 use app_proto::{APP_DIR_NAME, APP_NAME, PreKeyBundle, WirePacket};
-use app_transport::{PeerAddress, TcpTransport, Transport};
+use app_transport::{PeerAddress, Priority, TcpTransport, TransportManager};
 use clap::{Parser, Subcommand};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use zeroize::Zeroizing;
@@ -18,7 +18,7 @@ const BUNDLE_FILE: &str = "bundle.bin";
 const CONTACTS_DIR: &str = "contacts";
 
 #[derive(Parser)]
-#[command(name = APP_NAME, about = "End-to-end encrypted messenger (Phase 1: TCP dev transport)")]
+#[command(name = APP_NAME, about = "End-to-end encrypted messenger (Tor onion services)")]
 struct Cli {
     /// Data directory (default: $XDG_DATA_HOME/<app> or ~/.local/share/<app>).
     #[arg(long, global = true)]
@@ -31,9 +31,9 @@ struct Cli {
 enum Cmd {
     /// Create a new identity, and a first bundle file.
     Init {
-        /// host:port to listen on. Put into the bundle for contacts.
-        #[arg(long, default_value = "127.0.0.1:7001")]
-        listen: String,
+        /// Use development TCP instead of Tor (loopback IP:port only).
+        #[arg(long)]
+        listen: Option<std::net::SocketAddr>,
     },
     /// Show identity keys and write a fresh bundle file. Run once per contact:
     /// each bundle carries its own one-time prekeys.
@@ -60,7 +60,7 @@ async fn main() -> Result<()> {
         None => default_home()?,
     };
     match cli.cmd {
-        Cmd::Init { listen } => init(&home, &listen),
+        Cmd::Init { listen } => init(&home, listen),
         Cmd::ShowId { prekeys } => show_id(&home, prekeys),
         Cmd::AddContact { bundle_file, name } => add_contact(&home, &bundle_file, &name),
         Cmd::Chat { contact } => chat(&home, &contact).await,
@@ -129,17 +129,19 @@ fn identity_of(b: &PreKeyBundle) -> PublicIdentity {
     }
 }
 
-fn init(home: &Path, listen: &str) -> Result<()> {
+fn init(home: &Path, listen: Option<std::net::SocketAddr>) -> Result<()> {
     if home.join(KEYS_FILE).exists() {
         bail!("identity already exists in {}", home.display());
     }
-    listen
-        .parse::<std::net::SocketAddr>()
-        .context("--listen must be host:port")?;
     fs::create_dir_all(home.join(CONTACTS_DIR))?;
     #[cfg(unix)]
     fs::set_permissions(home, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    let keys = LocalKeys::generate(listen, 0)?;
+    let address = match listen {
+        Some(addr) if addr.ip().is_loopback() && addr.port() != 0 => addr.to_string(),
+        Some(_) => bail!("development TCP requires a loopback IP and nonzero port"),
+        None => app_tor::init_address(home)?,
+    };
+    let keys = LocalKeys::generate(&address, 0)?;
     save_keys(home, &keys)?;
     println!("Created identity in {}", home.display());
     show_id(home, 100)
@@ -160,10 +162,27 @@ fn show_id(home: &Path, prekeys: u32) -> Result<()> {
     Ok(())
 }
 
+fn destination(local: &str, remote: &str) -> Result<PeerAddress> {
+    if let Ok(bind) = local.parse::<std::net::SocketAddr>() {
+        let peer = remote
+            .parse::<std::net::SocketAddr>()
+            .context("TCP profiles require TCP contacts")?;
+        if !bind.ip().is_loopback() || !peer.ip().is_loopback() || peer.port() == 0 {
+            bail!("development TCP is limited to loopback");
+        }
+        Ok(PeerAddress::Tcp(peer))
+    } else {
+        app_tor::validate(local)?;
+        app_tor::validate(remote)?;
+        Ok(PeerAddress::Onion(remote.to_owned()))
+    }
+}
+
 fn add_contact(home: &Path, file: &Path, name: &str) -> Result<()> {
     let keys = load_keys(home)?;
     let bundle = PreKeyBundle::decode(&fs::read(file)?).context("not a valid bundle file")?;
     app_crypto::verify_bundle(&bundle).context("bundle signature check failed")?;
+    destination(keys.address(), &bundle.address)?;
     let path = contact_path(home, name)?;
     write_private(&path, &bundle.encode()?)?;
     println!("Added {name} at {}", bundle.address);
@@ -203,11 +222,25 @@ async fn chat(home: &Path, name: &str) -> Result<()> {
     )?;
     let them = identity_of(&bundle);
     let me = keys.public_identity();
-    let transport = TcpTransport::bind(keys.address().parse()?).await?;
+    app_crypto::verify_bundle(&bundle)?;
+    let peer = destination(keys.address(), &bundle.address)?;
+    let mut transport = TransportManager::default();
+    match &peer {
+        PeerAddress::Tcp(_) => {
+            let tcp = TcpTransport::bind(keys.address().parse()?).await?;
+            transport.register(Priority::DevTcp, Box::new(tcp), peer)?;
+        }
+        PeerAddress::Onion(addr) => {
+            println!("Bootstrapping Tor and launching onion service...");
+            let tor = app_tor::TorTransport::launch(home, keys.address(), addr).await?;
+            transport.register(Priority::Tor, Box::new(tor), peer)?;
+            println!("Tor connected. Onion service publication can take several minutes.");
+        }
+    }
     let mut incoming = transport
         .subscribe()
         .context("transport already subscribed")?;
-    let peer = PeerAddress::Tcp(bundle.address.parse().context("bad contact address")?);
+
     print_safety_number(&me, &them);
 
     // shortcut: sessions live in memory for one `chat` run, so every run starts a new X3DH; Phase 3 persists them.
@@ -221,7 +254,7 @@ async fn chat(home: &Path, name: &str) -> Result<()> {
         }
         let hello = s.encrypt(b"")?.encode()?;
         let mut waiting = false;
-        while let Err(e) = transport.send(&peer, &hello).await {
+        while let Err(e) = transport.send(&hello).await {
             if !waiting {
                 println!("waiting for {name} to come online ({e})...");
                 waiting = true;
@@ -243,11 +276,12 @@ async fn chat(home: &Path, name: &str) -> Result<()> {
                     continue;
                 };
                 let packet = s.encrypt(line.as_bytes())?.encode()?;
-                if let Err(e) = transport.send(&peer, &packet).await {
+                if let Err(e) = transport.send(&packet).await {
                     eprintln!("send failed: {e}");
                 }
             }
-            Some(frame) = incoming.recv() => {
+            frame = incoming.recv() => {
+                let frame=frame.context("transport stopped")?;
                 // Fail closed: anything that does not parse and authenticate is dropped.
                 match WirePacket::decode(&frame) {
                     Err(e) => eprintln!("dropped packet: {e}"),
